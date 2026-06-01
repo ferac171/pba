@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>SISTEMA FIDS - CONTROL LOGÍSTICO PBA</title>
+    <style>
+        :root {
+            --bg-color: #050505;
+            --text-accent: #ffb100;
+            --row-even: #111111;
+            --status-ok: #00ff41;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: #fff;
+            font-family: 'Segoe UI', Arial, sans-serif;
+            margin: 0;
+            padding: 5px 15px;
+            overflow: hidden;
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 3px solid var(--text-accent);
+            margin-bottom: 5px;
+        }
+
+        .title-group h1 { margin: 0; font-size: 1.6rem; text-transform: uppercase; }
+        #clock { font-family: monospace; font-size: 2.2rem; color: var(--text-accent); }
+        #page-info { color: #888; font-size: 0.9rem; }
+
+        table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+        
+        thead th {
+            text-align: left; color: #666; padding: 8px;
+            text-transform: uppercase; font-size: 0.75rem; border-bottom: 2px solid #333;
+        }
+
+        tbody td {
+            padding: 10px 8px; border-bottom: 1px solid #1a1a1a;
+            font-size: 1.15rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+
+        tr:nth-child(even) { background-color: var(--row-even); }
+
+        .flight-code { color: var(--text-accent); font-weight: bold; font-family: monospace; font-size: 1.25rem; }
+        
+        .guias-badge { 
+            background: #f1c40f; color: #000; padding: 2px 12px; border-radius: 12px; 
+            font-weight: 800; font-size: 1rem; display: inline-block; cursor: pointer;
+        }
+        .guias-badge:hover { background: #fff; transform: scale(1.1); }
+
+        .status-arribado { color: var(--status-ok); font-weight: bold; }
+        
+        /* OVERLAY DETALLE */
+        #detail-overlay {
+            display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.95); z-index: 1000; padding: 30px;
+        }
+        .detail-card {
+            background: #151515; border: 2px solid var(--text-accent);
+            max-width: 1250px; margin: 0 auto; padding: 25px; border-radius: 8px;
+            box-shadow: 0 0 30px rgba(0,0,0,0.5);
+        }
+        .detail-table { width: 100%; border-collapse: collapse; margin-top: 15px; }
+        .detail-table th { color: #888; text-align: left; padding: 12px; border-bottom: 1px solid #333; font-size: 0.85rem; text-transform: uppercase; }
+        .detail-table td { padding: 12px; border-bottom: 1px solid #222; font-size: 1.05rem; }
+        
+        .btn-close { background: #e74c3c; border: none; color: white; padding: 10px 20px; font-weight: bold; cursor: pointer; border-radius: 4px; float: right; }
+
+        #loading { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 1.5rem; color: var(--text-accent); }
+        
+        .fade-in { animation: fadeIn 0.4s ease-in; }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    </style>
+</head>
+<body>
+
+    <div class="header">
+        <div class="title-group">
+            <h1>Control de Vuelos (T ± 2 Días)</h1>
+            <div id="page-info">Sincronizando con Zoho...</div>
+        </div>
+        <div id="clock">00:00:00</div>
+    </div>
+
+    <table id="flight-table">
+        <thead>
+            <tr>
+                <th style="width: 10%;">Vuelo</th>
+                <th style="width: 18%;">Aerolínea</th>
+                <th style="width: 15%;">Origen / Dest</th>
+                <th style="width: 11%;">ETD</th>
+                <th style="width: 11%;">ETA</th>
+                <th style="width: 11%;">TA</th>
+                <th style="width: 6%; text-align: center;">GM</th>
+                <th style="width: 8%; text-align: center;"># Bultos</th>
+                <th style="width: 10%;">Estado</th>
+            </tr>
+        </thead>
+        <tbody id="flight-data"></tbody>
+    </table>
+
+    <div id="detail-overlay" onclick="closeDetails()">
+        <div class="detail-card" onclick="event.stopPropagation()">
+            <button class="btn-close" onclick="closeDetails()">CERRAR</button>
+            <h2 id="detail-title" style="color: var(--text-accent); margin-top: 0;">Detalle de Guías Master</h2>
+            <table class="detail-table">
+                <thead>
+                    <tr>
+                        <th style="width: 20%;">Código Master</th>
+                        <th style="width: 18%;">Estado</th>
+                        <th style="width: 22%;">Plataforma</th>
+                        <th style="width: 22%;">Last Mile</th>
+                        <th style="width: 10%; text-align: center;">Bultos</th>
+                    </tr>
+                </thead>
+                <tbody id="detail-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div id="loading">CONECTANDO...</div>
+
+    <script>
+        const config = {
+            clientId: "1000.E2ZDXMIQWN6AU0H0ZL1Q2LUVO2H48F",
+            clientSecret: "ce1d44569ce4dde1905ddc49f3d9dcf4c8113d0f26",
+            refreshToken: "1000.a360a105a490601aa91b25b48f2bef4d.723ef30667c9d9898e9898c6ccec800f",
+            rowsPerPage: 25,
+            rotationInterval: 15000 
+        };
+
+        let allFlights = [];
+        let currentPage = 0;
+        let token = "";
+        let isPaused = false;
+
+        setInterval(() => { document.getElementById('clock').innerText = new Date().toLocaleTimeString(); }, 1000);
+
+        async function updateToken() {
+            const res = await fetch(`https://accounts.zoho.com/oauth/v2/token?refresh_token=${config.refreshToken}&client_id=${config.clientId}&client_secret=${config.clientSecret}&grant_type=refresh_token`, { method: 'POST' });
+            const data = await res.json();
+            token = data.access_token;
+        }
+
+        function formatZohoDate(dateValue) {
+            if (!dateValue) return '---';
+            const d = new Date(dateValue);
+            if (isNaN(d.getTime())) return dateValue;
+            return `${d.getDate()}/${d.getMonth()+1} ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`;
+        }
+
+        function getZohoValue(field) {
+            if (!field) return '---';
+            if (typeof field === 'object') {
+                return field.name || field.display_value || JSON.stringify(field);
+            }
+            return field;
+        }
+
+        async function fetchData() {
+            try {
+                await updateToken();
+                const resV = await fetch(`https://www.zohoapis.com/crm/v2/VUELOS?per_page=100`, {
+                    headers: { 'Authorization': `Zoho-oauthtoken ${token}` }
+                });
+                const dataV = await resV.json();
+
+                if (dataV.data) {
+                    const now = new Date();
+                    const range = 2 * 24 * 60 * 60 * 1000;
+
+                    let filtered = dataV.data.filter(v => {
+                        if (!v.ETA) return false;
+                        return Math.abs(new Date(v.ETA) - now) <= range;
+                    }).sort((a, b) => new Date(a.ETA) - new Date(b.ETA));
+
+                    allFlights = await Promise.all(filtered.map(async (vuelo) => {
+                        try {
+                            const resG = await fetch(`https://www.zohoapis.com/crm/v2/GUIA_MASTER/search?criteria=(VUELO1:equals:${vuelo.id})`, {
+                                headers: { 'Authorization': `Zoho-oauthtoken ${token}` }
+                            });
+                            const dataG = await resG.json();
+                            const masters = dataG.data || [];
+                            
+                            const totalBultos = masters.reduce((acc, curr) => acc + (Number(curr.BULTOS) || 0), 0);
+
+                            return { 
+                                ...vuelo, 
+                                guiasCount: dataG.info ? dataG.info.count : masters.length,
+                                totalBultos: totalBultos,
+                                rawGuias: masters
+                            };
+                        } catch (e) {
+                            return { ...vuelo, guiasCount: 0, totalBultos: 0, rawGuias: [] };
+                        }
+                    }));
+
+                    document.getElementById('loading').style.display = 'none';
+                    showPage();
+                }
+            } catch (err) { console.error("Error:", err); }
+        }
+
+        function showPage() {
+            if(isPaused) return;
+            const tbody = document.getElementById('flight-data');
+            const totalPages = Math.ceil(allFlights.length / config.rowsPerPage);
+            if (currentPage >= totalPages) currentPage = 0;
+            const start = currentPage * config.rowsPerPage;
+            const pageData = allFlights.slice(start, start + config.rowsPerPage);
+
+            document.getElementById('page-info').innerText = `Página ${currentPage + 1} de ${totalPages || 1}`;
+            tbody.innerHTML = "";
+
+            pageData.forEach((v, index) => {
+                const tr = document.createElement('tr');
+                tr.className = "fade-in";
+                tr.innerHTML = `
+                    <td class="flight-code">${v.CODIGO_IATA || '---'}</td>
+                    <td>${getZohoValue(v.AEREOLINEA)}</td>
+                    <td>${v.ORIGEN1 || '--'} ➔ ${v.DESTINO1 || '--'}</td>
+                    <td>${formatZohoDate(v.ETD2)}</td>
+                    <td>${formatZohoDate(v.ETA)}</td>
+                    <td>${formatZohoDate(v.TA)}</td>
+                    <td style="text-align:center">
+                        <span class="guias-badge" onclick="showDetails(${start + index})">${v.guiasCount}</span>
+                    </td>
+                    <td style="text-align:center; font-weight: bold; color: var(--text-accent);">${v.totalBultos}</td>
+                    <td class="${v.ESTADO === 'ARRIBADO' ? 'status-arribado' : ''}">${v.ESTADO || '---'}</td>
+                `;
+                tbody.appendChild(tr);
+            });
+            currentPage++;
+        }
+
+        function showDetails(vueloIdx) {
+            isPaused = true;
+            const vuelo = allFlights[vueloIdx];
+            const detailBody = document.getElementById('detail-body');
+            document.getElementById('detail-title').innerText = `Guías Master - Vuelo ${vuelo.CODIGO_IATA || ''}`;
+            
+            detailBody.innerHTML = (vuelo.rawGuias && vuelo.rawGuias.length > 0) 
+                ? vuelo.rawGuias.map(g => `
+                    <tr>
+                        <td><strong>${g.Name || '---'}</strong></td>
+                        <td>${getZohoValue(g.ESTADOS)}</td>
+                        <td>${getZohoValue(g.PLATAFORMA1)}</td>
+                        <td>${getZohoValue(g.LAST_MILE1)}</td>
+                        <td style="text-align:center; font-weight: bold; color: var(--text-accent);">${g.BULTOS || 0}</td>
+                    </tr>
+                `).join('')
+                : "<tr><td colspan='5' style='text-align:center'>No hay guías registradas</td></tr>";
+                
+            document.getElementById('detail-overlay').style.display = 'block';
+        }
+
+        function closeDetails() {
+            document.getElementById('detail-overlay').style.display = 'none';
+            isPaused = false;
+        }
+
+        fetchData();
+        setInterval(showPage, config.rotationInterval);
+        setInterval(fetchData, 1500000); 
+    </script>
+</body>
+</html>
